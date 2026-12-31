@@ -1,7 +1,7 @@
 # Local package built from this source tree. Run `makepkg -si` in this directory.
 # (The PKGBUILD lives here because makepkg's src/ would collide with i3's src/.)
 pkgname=i3-next
-pkgver=4.25.10
+pkgver=4.25
 pkgrel=1
 pkgdesc='Personal fork of the i3 tiling window manager (next branch)'
 arch=('x86_64' 'aarch64')

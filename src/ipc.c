@@ -130,6 +130,7 @@ static void free_ipc_client(ipc_client *client, int exempt_fd) {
     }
 
     free(client->buffer);
+    free(client->frame.payload);
 
     for (int i = 0; i < client->num_events; i++) {
         free(client->events[i]);
@@ -1358,6 +1359,10 @@ static int _sync_json_key(void *extra, const unsigned char *val, size_t len) {
 
 static int _sync_json_int(void *extra, long long val) {
     struct sync_state *state = extra;
+    /* An integer outside of an object (e.g. "[1]") has no key. */
+    if (state->last_key == NULL) {
+        return 1;
+    }
     if (strcasecmp(state->last_key, "rnd") == 0) {
         state->rnd = val;
     } else if (strcasecmp(state->last_key, "window") == 0) {
@@ -1432,37 +1437,101 @@ handler_t handlers[13] = {
 };
 
 /*
- * Handler for activity on a client connection, receives a message from a
- * client.
+ * Reads whatever is available into the client’s pending frame without ever
+ * waiting for more.
  *
- * For now, the maximum message size is 2048. I’m not sure for what the
- * IPC interface will be used in the future, thus I’m not implementing a
- * mechanism for arbitrarily long messages, as it seems like overkill
- * at the moment.
+ * Returns 1 when the frame is complete, 0 when more data is needed and -1 when
+ * the client has to be disconnected (EOF, error or protocol violation).
+ *
+ */
+static int ipc_read_frame(ipc_client *client) {
+    ipc_frame *frame = &(client->frame);
+
+    while (true) {
+        const bool in_header = (frame->header_read < IPC_HEADER_SIZE);
+        uint8_t *target;
+        size_t wanted;
+
+        if (in_header) {
+            target = frame->header + frame->header_read;
+            wanted = IPC_HEADER_SIZE - frame->header_read;
+        } else {
+            if (frame->payload_read == frame->size) {
+                return 1;
+            }
+            /* Grow as data arrives instead of trusting the announced size. */
+            if (frame->payload_read == frame->payload_capacity) {
+                size_t capacity = (frame->payload_capacity == 0 ? 4096 : frame->payload_capacity * 2);
+                if (capacity > frame->size) {
+                    capacity = frame->size;
+                }
+                frame->payload = srealloc(frame->payload, capacity);
+                frame->payload_capacity = capacity;
+            }
+            target = frame->payload + frame->payload_read;
+            wanted = frame->payload_capacity - frame->payload_read;
+        }
+
+        const ssize_t n = read(client->fd, target, wanted);
+        if (n == -1) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return (errno == EAGAIN || errno == EWOULDBLOCK) ? 0 : -1;
+        }
+        if (n == 0) {
+            return -1;
+        }
+
+        if (!in_header) {
+            frame->payload_read += n;
+            continue;
+        }
+
+        frame->header_read += n;
+        if (frame->header_read < IPC_HEADER_SIZE) {
+            continue;
+        }
+
+        const size_t magic_size = strlen(I3_IPC_MAGIC);
+        if (memcmp(frame->header, I3_IPC_MAGIC, magic_size) != 0) {
+            ELOG("IPC: invalid magic in header from fd %d\n", client->fd);
+            return -1;
+        }
+        memcpy(&(frame->size), frame->header + magic_size, sizeof(uint32_t));
+        memcpy(&(frame->type), frame->header + magic_size + sizeof(uint32_t), sizeof(uint32_t));
+        if (frame->size > IPC_MAX_REQUEST_SIZE) {
+            ELOG("IPC: request of %" PRIu32 " bytes from fd %d exceeds the limit\n", frame->size, client->fd);
+            return -1;
+        }
+    }
+}
+
+/*
+ * Handler for activity on a client connection. Dispatches at most one request
+ * per call, so that a busy client cannot starve the event loop.
  *
  */
 static void ipc_receive_message(EV_P_ ev_io *w, int revents) {
-    uint32_t message_type;
-    uint32_t message_length;
-    uint8_t *message = NULL;
     ipc_client *client = w->data;
     assert(client->fd == w->fd);
 
-    int ret = ipc_recv_message(w->fd, &message_type, &message_length, &message);
-    /* EOF or other error */
-    if (ret < 0) {
-        /* Was this a spurious read? See ev(3) */
-        if (ret == -1 && errno == EAGAIN) {
-            FREE(message);
-            return;
-        }
-
-        /* If not, there was some kind of error. We don’t bother and close the
-         * connection. Delete the client from the list of clients. */
-        free_ipc_client(client, -1);
-        FREE(message);
+    const int ret = ipc_read_frame(client);
+    if (ret == 0) {
         return;
     }
+    if (ret < 0) {
+        free_ipc_client(client, -1);
+        return;
+    }
+
+    /* Detach the request before running the handler, which may use or even
+     * free the client. */
+    const uint32_t message_type = client->frame.type;
+    const uint32_t message_length = client->frame.size;
+    /* Handlers expect a valid pointer even for empty requests. */
+    uint8_t *message = (client->frame.payload != NULL ? client->frame.payload : smalloc(1));
+    client->frame = (ipc_frame){0};
 
     if (message_type >= (sizeof(handlers) / sizeof(handler_t))) {
         DLOG("Unhandled message type: %d\n", message_type);

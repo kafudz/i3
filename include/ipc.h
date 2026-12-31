@@ -23,8 +23,32 @@
 
 extern char *current_socketpath;
 
+/* Requests are commands, event lists and tick payloads, all far smaller. */
+#define IPC_MAX_REQUEST_SIZE (16 * 1024 * 1024)
+
+/* Magic string, payload size and message type, as sent on the wire. */
+#define IPC_HEADER_SIZE (sizeof(I3_IPC_MAGIC) - 1 + 2 * sizeof(uint32_t))
+
+/*
+ * A request which is still being received. It persists between event loop
+ * iterations because the socket is non-blocking.
+ */
+typedef struct ipc_frame {
+    uint8_t header[IPC_HEADER_SIZE];
+    size_t header_read;
+
+    uint32_t size;
+    uint32_t type;
+
+    uint8_t *payload;
+    size_t payload_read;
+    size_t payload_capacity;
+} ipc_frame;
+
 typedef struct ipc_client {
     int fd;
+
+    ipc_frame frame;
 
     /* The events which this client wants to receive */
     int num_events;
