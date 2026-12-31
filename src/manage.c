@@ -170,7 +170,9 @@ void manage_window(xcb_window_t window, xcb_get_window_attributes_cookie_t cooki
                 XCB_EVENT_MASK_STRUCTURE_NOTIFY;
     xcb_void_cookie_t event_mask_cookie =
         xcb_change_window_attributes_checked(conn, window, XCB_CW_EVENT_MASK, values);
-    if (xcb_request_check(conn, event_mask_cookie) != NULL) {
+    xcb_generic_error_t *error = xcb_request_check(conn, event_mask_cookie);
+    if (error != NULL) {
+        FREE(error);
         LOG("Could not change event mask, the window probably already disappeared.\n");
         goto out;
     }
@@ -216,7 +218,11 @@ void manage_window(xcb_window_t window, xcb_get_window_attributes_cookie_t cooki
     window_update_hints(cwindow, xcb_get_property_reply(conn, wm_hints_cookie, NULL), &urgency_hint);
     border_style_t motif_border_style;
     bool has_mwm_hints = window_update_motif_hints(cwindow, xcb_get_property_reply(conn, motif_wm_hints_cookie, NULL), &motif_border_style);
-    window_update_normal_hints(cwindow, xcb_get_property_reply(conn, wm_normal_hints_cookie, NULL), geom);
+    xcb_get_property_reply_t *normal_hints_reply = xcb_get_property_reply(conn, wm_normal_hints_cookie, NULL);
+    if (normal_hints_reply != NULL) {
+        window_update_normal_hints(cwindow, normal_hints_reply, geom);
+        FREE(normal_hints_reply);
+    }
     window_update_machine(cwindow, xcb_get_property_reply(conn, wm_machine_cookie, NULL));
     xcb_get_property_reply_t *type_reply = xcb_get_property_reply(conn, wm_type_cookie, NULL);
     xcb_get_property_reply_t *state_reply = xcb_get_property_reply(conn, state_cookie, NULL);
@@ -552,7 +558,9 @@ void manage_window(xcb_window_t window, xcb_get_window_attributes_cookie_t cooki
     xcb_change_window_attributes(conn, window, XCB_CW_EVENT_MASK, values);
 
     xcb_void_cookie_t rcookie = xcb_reparent_window_checked(conn, window, nc->frame.id, 0, 0);
-    if (xcb_request_check(conn, rcookie) != NULL) {
+    error = xcb_request_check(conn, rcookie);
+    if (error != NULL) {
+        FREE(error);
         LOG("Could not reparent the window, aborting\n");
         goto geom_out;
     }

@@ -184,7 +184,9 @@ static void i3_exit(void) {
         shm_unlink(shmlogname);
     }
     ipc_shutdown(SHUTDOWN_REASON_EXIT, -1);
-    unlink(config.ipc_socket_path);
+    if (config.ipc_socket_path != NULL) {
+        unlink(config.ipc_socket_path);
+    }
     if (current_log_stream_socket_path != NULL) {
         unlink(current_log_stream_socket_path);
     }

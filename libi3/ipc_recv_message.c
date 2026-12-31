@@ -10,9 +10,19 @@
 #include <errno.h>
 #include <i3/ipc.h>
 #include <inttypes.h>
+#include <poll.h>
 #include <stdint.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
+
+#define IPC_PAYLOAD_TIMEOUT_MS 5000
+
+static int64_t now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
 
 /*
  * Reads a message from the given socket file descriptor and stores its length
@@ -67,12 +77,26 @@ int ipc_recv_message(int sockfd, uint32_t *message_type,
 
     *reply = smalloc(*reply_length);
 
+    /* On non-blocking sockets (i3’s side of the IPC connection) a peer which
+     * announces a payload and never sends it must not stall us forever. */
+    const int64_t deadline = now_ms() + IPC_PAYLOAD_TIMEOUT_MS;
+
     read_bytes = 0;
     while (read_bytes < *reply_length) {
         const int n = read(sockfd, *reply + read_bytes, *reply_length - read_bytes);
         if (n == -1) {
-            if (errno == EINTR || errno == EAGAIN) {
+            if (errno == EINTR) {
                 continue;
+            }
+            if (errno == EAGAIN) {
+                const int64_t remaining = deadline - now_ms();
+                struct pollfd pfd = {.fd = sockfd, .events = POLLIN};
+                if (remaining > 0 && poll(&pfd, 1, (int)remaining) != 0) {
+                    continue;
+                }
+                ELOG("IPC: timeout while reading payload, got %" PRIu32 " bytes, want %" PRIu32 " bytes\n",
+                     read_bytes, *reply_length);
+                return -3;
             }
             return -1;
         }

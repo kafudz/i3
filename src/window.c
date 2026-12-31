@@ -477,7 +477,10 @@ bool window_update_motif_hints(i3Window *win, xcb_get_property_reply_t *prop, bo
     }
     assert(motif_border_style != NULL);
 
-    if (xcb_get_property_value_length(prop) == 0) {
+    /* Anything shorter than the decorations field is malformed and reading
+     * it would access out-of-bounds memory. */
+    if (prop->format != 32 ||
+        xcb_get_property_value_length(prop) < (MWM_HINTS_DECORATIONS_FIELD + 1) * (int)sizeof(uint32_t)) {
         FREE(prop);
         return false;
     }

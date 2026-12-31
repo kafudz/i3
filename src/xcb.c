@@ -120,7 +120,7 @@ void xcb_set_window_rect(xcb_connection_t *conn, const xcb_window_t window, Rect
  *
  */
 xcb_atom_t xcb_get_preferred_window_type(xcb_get_property_reply_t *reply) {
-    if (reply == NULL || xcb_get_property_value_length(reply) == 0) {
+    if (reply == NULL || reply->format != 32 || xcb_get_property_value_length(reply) == 0) {
         return XCB_NONE;
     }
 
@@ -129,7 +129,7 @@ xcb_atom_t xcb_get_preferred_window_type(xcb_get_property_reply_t *reply) {
         return XCB_NONE;
     }
 
-    for (int i = 0; i < xcb_get_property_value_length(reply) / (reply->format / 8); i++) {
+    for (int i = 0; i < xcb_get_property_value_length(reply) / (int)sizeof(xcb_atom_t); i++) {
         if (atoms[i] == A__NET_WM_WINDOW_TYPE_NORMAL ||
             atoms[i] == A__NET_WM_WINDOW_TYPE_DIALOG ||
             atoms[i] == A__NET_WM_WINDOW_TYPE_UTILITY ||
@@ -152,7 +152,7 @@ xcb_atom_t xcb_get_preferred_window_type(xcb_get_property_reply_t *reply) {
  *
  */
 bool xcb_reply_contains_atom(xcb_get_property_reply_t *prop, xcb_atom_t atom) {
-    if (prop == NULL || xcb_get_property_value_length(prop) == 0) {
+    if (prop == NULL || prop->format != 32 || xcb_get_property_value_length(prop) == 0) {
         return false;
     }
 
@@ -161,7 +161,7 @@ bool xcb_reply_contains_atom(xcb_get_property_reply_t *prop, xcb_atom_t atom) {
         return false;
     }
 
-    for (int i = 0; i < xcb_get_property_value_length(prop) / (prop->format / 8); i++) {
+    for (int i = 0; i < xcb_get_property_value_length(prop) / (int)sizeof(xcb_atom_t); i++) {
         if (atoms[i] == atom) {
             return true;
         }
@@ -244,7 +244,7 @@ void xcb_remove_property_atom(xcb_connection_t *conn, xcb_window_t window, xcb_a
 
     {
         int num = 0;
-        const int current_size = xcb_get_property_value_length(reply) / (reply->format / 8);
+        const int current_size = xcb_get_property_value_length(reply) / (int)sizeof(xcb_atom_t);
         xcb_atom_t values[current_size];
         for (int i = 0; i < current_size; i++) {
             if (atoms[i] != atom) {

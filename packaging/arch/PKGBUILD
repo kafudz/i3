@@ -1,0 +1,32 @@
+# Local package built from this source tree. Run `makepkg -si` in this directory.
+# (The PKGBUILD lives here because makepkg's src/ would collide with i3's src/.)
+pkgname=i3-next
+pkgver=4.25
+pkgrel=1
+pkgdesc='Personal fork of the i3 tiling window manager (next branch)'
+arch=('x86_64' 'aarch64')
+url='https://github.com/kafudz/i3'
+license=('BSD-3-Clause')
+depends=('cairo' 'glib2' 'libev' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'pango'
+         'pcre2' 'perl' 'startup-notification' 'xcb-util' 'xcb-util-cursor'
+         'xcb-util-keysyms' 'xcb-util-wm' 'xcb-util-xrm' 'yajl')
+makedepends=('asciidoc' 'meson' 'xmlto')
+optdepends=('dmenu: application launcher used by the default config'
+            'i3status: status line for i3bar'
+            'i3lock: screen locker'
+            'perl-anyevent-i3: needed by i3-save-tree'
+            'perl-json-xs: needed by i3-save-tree')
+provides=("i3-wm=$pkgver")
+conflicts=('i3-wm')
+backup=('etc/i3/config' 'etc/i3/config.keycodes')
+source=()
+
+build() {
+  arch-meson "$startdir/../.." build -Dmans=true -Ddocs=false
+  meson compile -C build
+}
+
+package() {
+  meson install -C build --destdir "$pkgdir"
+  install -Dm644 "$startdir/../../LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
