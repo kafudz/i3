@@ -12,13 +12,19 @@
 #include <errno.h>
 #include <ev.h>
 #include <i3/ipc.h>
+#include <inttypes.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <yajl/yajl_tree.h>
 #ifdef I3_ASAN_ENABLED
 #include <sanitizer/lsan_interface.h>
 #endif
+
+/* Far more than any reply of i3 needs, and small enough that size + 1 cannot
+ * overflow. */
+#define IPC_MAX_REPLY_SIZE (64 * 1024 * 1024)
 
 ev_io *i3_connection;
 
@@ -37,12 +43,37 @@ static bool i3_provides_workspaces(void) {
 }
 
 /*
- * Called, when we get a reply to a command from i3.
- * Since i3 does not give us much feedback on commands, we do not much
+ * Returns whether the given JSON object has "success": true, logging the error
+ * message otherwise.
+ *
+ */
+static bool reply_succeeded(yajl_val object, const char *what) {
+    const char *success_path[] = {"success", NULL};
+    if (YAJL_IS_TRUE(yajl_tree_get(object, success_path, yajl_t_any))) {
+        return true;
+    }
+
+    const char *error_path[] = {"error", NULL};
+    yajl_val error = yajl_tree_get(object, error_path, yajl_t_string);
+    ELOG("%s failed: %s\n", what, (error != NULL ? YAJL_GET_STRING(error) : "(no error message)"));
+    return false;
+}
+
+/*
+ * Called, when we get a reply to a command from i3. There is one result per
+ * command. Failures are only logged, the bar keeps running.
  *
  */
 static void got_command_reply(const unsigned char *reply, size_t size) {
-    /* TODO: Error handling for command replies */
+    yajl_val root = yajl_tree_parse((const char *)reply, NULL, 0);
+    if (!YAJL_IS_ARRAY(root)) {
+        ELOG("Malformed command reply: %s\n", reply);
+    } else {
+        for (size_t i = 0; i < root->u.array.len; i++) {
+            reply_succeeded(root->u.array.values[i], "Command");
+        }
+    }
+    yajl_tree_free(root);
 }
 
 /*
@@ -56,13 +87,18 @@ static void got_workspace_reply(const unsigned char *reply, size_t size) {
 }
 
 /*
- * Called, when we get a reply for a subscription.
- * Since i3 does not give us much feedback on commands, we do not much
+ * Called, when we get a reply for a subscription. Without the events the bar
+ * goes stale, so a failure is reported.
  *
  */
 static void got_subscribe_reply(const unsigned char *reply, size_t size) {
-    DLOG("Got subscribe reply: %s\n", reply);
-    /* TODO: Error handling for subscribe commands */
+    yajl_val root = yajl_tree_parse((const char *)reply, NULL, 0);
+    if (!YAJL_IS_OBJECT(root)) {
+        ELOG("Malformed subscribe reply: %s\n", reply);
+    } else {
+        reply_succeeded(root, "Subscribing to events");
+    }
+    yajl_tree_free(root);
 }
 
 /*
@@ -323,6 +359,11 @@ static void got_data(struct ev_loop *loop, ev_io *watcher, int events) {
     walk += sizeof(uint32_t);
     uint32_t type;
     memcpy(&type, (uint32_t *)walk, sizeof(uint32_t));
+
+    if (size > IPC_MAX_REPLY_SIZE) {
+        ELOG("IPC message of %" PRIu32 " bytes exceeds the limit\n", size);
+        exit(EXIT_FAILURE);
+    }
 
     /* Now that we know, what to expect, we can start read()ing the rest
      * of the message */

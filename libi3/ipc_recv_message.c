@@ -38,6 +38,9 @@ int ipc_recv_message(int sockfd, uint32_t *message_type,
     while (read_bytes < to_read) {
         int n = read(sockfd, msg + read_bytes, to_read - read_bytes);
         if (n == -1) {
+            if (errno == EINTR) {
+                continue;
+            }
             return -1;
         }
         if (n == 0) {
