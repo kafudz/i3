@@ -42,9 +42,28 @@ void ipc_set_kill_timeout(ev_tstamp new) {
  * on the result of the write operation.
  *
  */
+static void ipc_drop_client_later(ipc_client *client) {
+    client->broken = true;
+    FREE(client->buffer);
+    client->buffer_size = 0;
+    ev_io_stop(main_loop, client->write_callback);
+
+    if (client->timeout == NULL) {
+        client->timeout = scalloc(1, sizeof(struct ev_timer));
+        ev_init(client->timeout, ipc_client_timeout);
+        client->timeout->data = client;
+    } else {
+        ev_timer_stop(main_loop, client->timeout);
+    }
+    ev_timer_set(client->timeout, 0., 0.);
+    ev_timer_start(main_loop, client->timeout);
+}
+
 static void ipc_push_pending(ipc_client *client) {
     const ssize_t result = writeall_nonblock(client->fd, client->buffer, client->buffer_size);
     if (result < 0) {
+        ELOG("IPC: write to fd %d failed: %s\n", client->fd, strerror(errno));
+        ipc_drop_client_later(client);
         return;
     }
 
@@ -102,6 +121,15 @@ static void ipc_send_client_message(ipc_client *client, size_t size, const uint3
         .type = message_type};
     const size_t header_size = sizeof(i3_ipc_header_t);
     const size_t message_size = header_size + size;
+
+    if (client->broken) {
+        return;
+    }
+    if (client->buffer_size > IPC_MAX_PENDING_SIZE) {
+        ELOG("IPC: client on fd %d does not read its messages, disconnecting\n", client->fd);
+        ipc_drop_client_later(client);
+        return;
+    }
 
     const bool push_now = (client->buffer_size == 0);
     client->buffer = srealloc(client->buffer, client->buffer_size + message_size);
@@ -1547,6 +1575,11 @@ static void ipc_client_timeout(EV_P_ ev_timer *w, int revents) {
     /* No need to be polite and check for writeability, the other callback would
      * have been called by now. */
     ipc_client *client = w->data;
+
+    if (client->broken) {
+        free_ipc_client(client, -1);
+        return;
+    }
 
     char *cmdline = NULL;
 #if defined(__linux__) && defined(SO_PEERCRED)

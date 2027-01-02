@@ -45,6 +45,21 @@ chomp(my $path = qx(i3 --get-socketpath));
 my $sock = IO::Socket::UNIX->new(Peer => $path);
 -------------------------------------------------------------
 
+== Limits and error handling
+
+Messages may arrive in any number of pieces: i3 keeps the incomplete message of
+each client and continues to serve others in the meantime.
+
+i3 closes the connection if a client
+
+* sends a header without the magic string,
+* announces a request larger than 16 MiB,
+* cannot be written to,
+* has more than 64 MiB of unread output queued when another message is due, or
+* accepts no queued output for the kill timeout (10 seconds).
+
+Clients which get disconnected need to connect and subscribe again.
+
 == Sending messages to i3
 
 To send a message to i3, you have to format it in the binary message format

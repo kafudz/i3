@@ -16,6 +16,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <unistd.h>
 #include <yajl/yajl_tree.h>
 #ifdef I3_ASAN_ENABLED
@@ -306,87 +307,105 @@ handler_t event_handlers[] = {
     &got_bar_config_update,
 };
 
+#define IPC_HEADER_SIZE (sizeof(I3_IPC_MAGIC) - 1 + 2 * sizeof(uint32_t))
+
+/* The message which is currently being received. */
+static struct {
+    uint8_t header[IPC_HEADER_SIZE];
+    size_t header_read;
+    uint32_t size;
+    uint32_t type;
+    unsigned char *payload;
+    size_t payload_read;
+} frame;
+
 /*
- * Called, when we get a message from i3
+ * Reads whatever is available without waiting, so that i3bar stays responsive
+ * while a message is incomplete. The socket itself stays blocking for writes.
+ * Returns true once a whole message has arrived.
  *
  */
-static void got_data(struct ev_loop *loop, ev_io *watcher, int events) {
-    DLOG("Got data!\n");
-    int fd = watcher->fd;
+static bool read_frame(int fd) {
+    while (true) {
+        const bool in_header = (frame.header_read < IPC_HEADER_SIZE);
+        if (!in_header && frame.payload_read == frame.size) {
+            return true;
+        }
 
-    /* First we only read the header, because we know its length */
-    uint32_t header_len = strlen(I3_IPC_MAGIC) + sizeof(uint32_t) * 2;
-    char *header = smalloc(header_len);
-
-    /* We first parse the fixed-length IPC header, to know, how much data
-     * we have to expect */
-    uint32_t rec = 0;
-    while (rec < header_len) {
-        const int n = read(fd, header + rec, header_len - rec);
+        void *target = (in_header ? (void *)(frame.header + frame.header_read)
+                                  : (void *)(frame.payload + frame.payload_read));
+        const size_t wanted = (in_header ? IPC_HEADER_SIZE - frame.header_read
+                                         : frame.size - frame.payload_read);
+        const ssize_t n = recv(fd, target, wanted, MSG_DONTWAIT);
         if (n == -1) {
             if (errno == EINTR) {
-                /* A signal interrupted the read, just try again. */
                 continue;
+            }
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                return false;
             }
             ELOG("read() failed: %s\n", strerror(errno));
             exit(EXIT_FAILURE);
         }
         if (n == 0) {
+            if (frame.header_read > 0 && (in_header || frame.size > 0)) {
+                ELOG("i3 closed the connection in the middle of a message\n");
+                exit(EXIT_FAILURE);
+            }
             /* EOF received. Since i3 will restart i3bar instances as appropriate,
              * we exit here. */
             DLOG("EOF received, exiting...\n");
             clean_xcb();
-            free(header);
 #ifdef I3_ASAN_ENABLED
             __lsan_do_leak_check();
 #endif
             exit(EXIT_SUCCESS);
         }
-        rec += n;
-    }
 
-    if (strncmp(header, I3_IPC_MAGIC, strlen(I3_IPC_MAGIC))) {
-        ELOG("Wrong magic code: %.*s\n Expected: %s\n",
-             (int)strlen(I3_IPC_MAGIC),
-             header,
-             I3_IPC_MAGIC);
-        exit(EXIT_FAILURE);
-    }
+        if (!in_header) {
+            frame.payload_read += n;
+            continue;
+        }
 
-    char *walk = header + strlen(I3_IPC_MAGIC);
-    uint32_t size;
-    memcpy(&size, (uint32_t *)walk, sizeof(uint32_t));
-    walk += sizeof(uint32_t);
-    uint32_t type;
-    memcpy(&type, (uint32_t *)walk, sizeof(uint32_t));
+        frame.header_read += n;
+        if (frame.header_read < IPC_HEADER_SIZE) {
+            continue;
+        }
 
-    if (size > IPC_MAX_REPLY_SIZE) {
-        ELOG("IPC message of %" PRIu32 " bytes exceeds the limit\n", size);
-        exit(EXIT_FAILURE);
-    }
-
-    /* Now that we know, what to expect, we can start read()ing the rest
-     * of the message */
-    unsigned char *buffer = smalloc(size + 1);
-    rec = 0;
-
-    while (rec < size) {
-        int n = read(fd, buffer + rec, size - rec);
-        if (n == -1) {
-            if (errno == EINTR) {
-                /* A signal interrupted the read, just try again. */
-                continue;
-            }
-            ELOG("read() failed: %s\n", strerror(errno));
+        const size_t magic_size = strlen(I3_IPC_MAGIC);
+        if (memcmp(frame.header, I3_IPC_MAGIC, magic_size) != 0) {
+            ELOG("Wrong magic code: %.*s\n Expected: %s\n",
+                 (int)magic_size, (char *)frame.header, I3_IPC_MAGIC);
             exit(EXIT_FAILURE);
         }
-        if (n == 0) {
-            ELOG("Nothing to read!\n");
+        memcpy(&(frame.size), frame.header + magic_size, sizeof(uint32_t));
+        memcpy(&(frame.type), frame.header + magic_size + sizeof(uint32_t), sizeof(uint32_t));
+        if (frame.size > IPC_MAX_REPLY_SIZE) {
+            ELOG("IPC message of %" PRIu32 " bytes exceeds the limit\n", frame.size);
             exit(EXIT_FAILURE);
         }
-        rec += n;
+        /* One more byte for the terminating NUL which the handlers expect. */
+        frame.payload = smalloc((size_t)frame.size + 1);
     }
+}
+
+/*
+ * Called, when we get a message from i3. Handles at most one message per call.
+ *
+ */
+static void got_data(struct ev_loop *loop, ev_io *watcher, int events) {
+    DLOG("Got data!\n");
+    if (!read_frame(watcher->fd)) {
+        return;
+    }
+
+    const uint32_t size = frame.size;
+    uint32_t type = frame.type;
+    unsigned char *buffer = frame.payload;
     buffer[size] = '\0';
+    frame.header_read = 0;
+    frame.payload_read = 0;
+    frame.payload = NULL;
 
     /* And call the callback (indexed by the type) */
     if (type & (1UL << 31)) {
@@ -409,7 +428,6 @@ static void got_data(struct ev_loop *loop, ev_io *watcher, int events) {
         }
     }
 
-    FREE(header);
     FREE(buffer);
 }
 
@@ -469,6 +487,9 @@ void init_connection(const char *socket_path) {
 void destroy_connection(void) {
     close(i3_connection->fd);
     ev_io_stop(main_loop, i3_connection);
+    FREE(frame.payload);
+    frame.header_read = 0;
+    frame.payload_read = 0;
 }
 
 /*

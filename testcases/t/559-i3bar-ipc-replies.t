@@ -11,7 +11,16 @@ use POSIX qw(:sys_wait_h);
 my $dir = tempdir(CLEANUP => 1);
 
 sub run_i3bar {
-    my (@frames) = @_;
+    return run_i3bar_with(0, @_);
+}
+
+sub run_i3bar_stalled {
+    return run_i3bar_with(1, @_);
+}
+
+# With $terminate set, the connection stays open and i3bar gets SIGTERM.
+sub run_i3bar_with {
+    my ($terminate, @frames) = @_;
     my $path = "$dir/sock";
     unlink $path;
     my $server = IO::Socket::UNIX->new(Local => $path, Listen => 1, Type => SOCK_STREAM)
@@ -30,7 +39,12 @@ sub run_i3bar {
     # Wait for the first request, so that i3bar is fully set up.
     $conn->sysread(my $request, 4096);
     $conn->syswrite($_) for @frames;
-    $conn->shutdown(1);
+    if ($terminate) {
+        select(undef, undef, undef, 0.5);
+        kill 'TERM', $pid;
+    } else {
+        $conn->shutdown(1);
+    }
 
     my $status;
     for (1 .. 100) {
@@ -67,5 +81,13 @@ like($log, qr/Malformed subscribe reply/, 'non-object subscribe reply is reporte
 ok(defined $status && WIFEXITED($status) && WEXITSTATUS($status) == 1,
    'absurd frame size is a clean failure');
 like($log, qr/exceeds the limit/, 'and is reported');
+
+# A reply which arrives byte by byte is reassembled.
+($status, $log) = run_i3bar(split(//, frame(2, '{"success":false}')));
+like($log, qr/Subscribing to events failed/, 'fragmented reply is reassembled');
+
+# A stalled message must not block the event loop: i3bar still handles signals.
+($status, $log) = run_i3bar_stalled('i3-ip');
+ok(defined $status, 'i3bar reacts to SIGTERM while a message is incomplete');
 
 done_testing;

@@ -26,6 +26,10 @@ extern char *current_socketpath;
 /* Requests are commands, event lists and tick payloads, all far smaller. */
 #define IPC_MAX_REQUEST_SIZE (16 * 1024 * 1024)
 
+/* Output which may queue up for a client before it counts as stuck. A single
+ * message larger than this is still delivered. */
+#define IPC_MAX_PENDING_SIZE (64 * 1024 * 1024)
+
 /* Magic string, payload size and message type, as sent on the wire. */
 #define IPC_HEADER_SIZE (sizeof(I3_IPC_MAGIC) - 1 + 2 * sizeof(uint32_t))
 
@@ -49,6 +53,10 @@ typedef struct ipc_client {
     int fd;
 
     ipc_frame frame;
+
+    /* Set once nothing can be delivered anymore. The client is freed from the
+     * event loop, as callers may still hold a pointer to it. */
+    bool broken;
 
     /* The events which this client wants to receive */
     int num_events;
