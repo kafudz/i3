@@ -140,7 +140,7 @@ static int workspaces_string_cb(void *params_, const unsigned char *val, const s
              i3string_as_utf8(params->workspaces_walk->name),
              params->workspaces_walk->name_width,
              i3string_get_num_glyphs(params->workspaces_walk->name));
-             
+
         FREE(params->cur_key);
         return 1;
     }
@@ -152,7 +152,7 @@ static int workspaces_string_cb(void *params_, const unsigned char *val, const s
 
         i3_output *target = get_output_by_name(output_name);
         i3_ws *ws = params->workspaces_walk;
-        
+
         if (target != NULL) {
             ws->output = target;
             TAILQ_INSERT_TAIL(ws->output->workspaces, ws, tailq);
@@ -221,7 +221,7 @@ static int workspaces_end_map_cb(void *params_) {
     if (ws->output == NULL) {
         ws->output = SLIST_FIRST(outputs);
     }
-    
+
     /* IMPROVEMENT: Defensive NULL check before TAILQ insertion */
     if (ws->output != NULL) {
         TAILQ_INSERT_TAIL(ws->output->workspaces, ws, tailq);
