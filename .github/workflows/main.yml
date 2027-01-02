@@ -75,11 +75,11 @@ jobs:
         docker run -v $PWD:/usr/src/i3/ -w /usr/src/i3 ${{ env.BASENAME_UBUNTU }} ./travis/debian-build.sh deb/ubuntu-amd64/DIST
         echo "::endgroup::"
     - name: build docs
-      if: github.ref == 'refs/heads/next' && matrix.compiler == 'gcc'
+      if: github.repository == 'i3/i3' && github.ref == 'refs/heads/next' && matrix.compiler == 'gcc'
       run: |
         docker run -v $PWD:/usr/src/i3/ -w /usr/src/i3 ${{ env.BASENAME }} ./travis/docs.sh
     - name: push docs to GitHub pages
-      if: github.ref == 'refs/heads/next' && matrix.compiler == 'gcc'
+      if: github.repository == 'i3/i3' && github.ref == 'refs/heads/next' && matrix.compiler == 'gcc'
       run: |
         travis/deploy-github-pages.sh
   formatting:
