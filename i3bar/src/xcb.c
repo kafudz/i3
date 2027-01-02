@@ -446,8 +446,8 @@ void init_colors(const struct xcb_color_strings_t *new_colors) {
     PARSE_COLOR(focus_ws_border, "#4c7899");
 #undef PARSE_COLOR
 
-#define PARSE_COLOR_FALLBACK(name, fallback)                                                         \
-    do {                                                                                             \
+#define PARSE_COLOR_FALLBACK(name, fallback)                                             \
+    do {                                                                                 \
         colors.name = new_colors->name ? draw_util_hex_to_color(new_colors->name) : colors.fallback; \
     } while (0)
 
@@ -499,7 +499,7 @@ static void child_handle_button(xcb_button_press_event_t *event, i3_output *outp
 
         const uint32_t full_render_width = render->width + render->x_offset + render->x_append;
         const uint32_t relative_x = statusline_x - last_block_x;
-
+        
         if (relative_x <= full_render_width) {
             const uint32_t output_x = event->event_x;
             const uint32_t output_y = statusline_y + event->event_y;
@@ -1360,18 +1360,10 @@ void init_tray_colors(void) {
     const uint16_t b16 = ((uint16_t)b << 8) | b;
 
     const uint32_t tray_colors[12] = {
-        r16,
-        g16,
-        b16,
-        r16,
-        g16,
-        b16,
-        r16,
-        g16,
-        b16,
-        r16,
-        g16,
-        b16,
+        r16, g16, b16,
+        r16, g16, b16,
+        r16, g16, b16,
+        r16, g16, b16,
     };
 
     xcb_change_property(xcb_connection,
@@ -1402,16 +1394,16 @@ void clean_xcb(void) {
 void get_atoms(void) {
     xcb_intern_atom_reply_t *reply;
 
-#define ATOM_DO(name)                                  \
-    do {                                               \
-        reply = xcb_intern_atom_reply(                 \
-            xcb_connection, atom_cookies[name], NULL); \
-        if (reply == NULL) {                           \
-            ELOG("Could not get atom %s\n", #name);    \
-            exit(EXIT_FAILURE);                        \
-        }                                              \
-        atoms[name] = reply->atom;                     \
-        free(reply);                                   \
+#define ATOM_DO(name)                                                           \
+    do {                                                                        \
+        reply = xcb_intern_atom_reply(                                           \
+            xcb_connection, atom_cookies[name], NULL);                          \
+        if (reply == NULL) {                                                    \
+            ELOG("Could not get atom %s\n", #name);                             \
+            exit(EXIT_FAILURE);                                                 \
+        }                                                                       \
+        atoms[name] = reply->atom;                                              \
+        free(reply);                                                            \
     } while (0);
 
 #include "xcb_atoms.def"

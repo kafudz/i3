@@ -13,6 +13,7 @@
 
 #include "common.h"
 
+#include <yajl/yajl_parse.h>
 #include <yajl/yajl_tree.h>
 
 typedef enum {
@@ -87,6 +88,14 @@ extern config_t config;
  *
  */
 yajl_val parse_json_document(const unsigned char *json, size_t size);
+
+/**
+ * Feeds a complete document to the callbacks. Returns false on any error,
+ * including a truncated document.
+ *
+ */
+bool run_json_callbacks(const yajl_callbacks *callbacks, void *ctx,
+                        const unsigned char *json, size_t size);
 
 /**
  * Parse the received bar configuration JSON string. Returns false and leaves the

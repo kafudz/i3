@@ -329,6 +329,14 @@ static int config_boolean_cb(void *params_, int val) {
  *
  */
 static int config_integer_cb(void *params_, long long val) {
+    /* Sizes in pixels end up in 16 bit X11 fields, everything else in 32 bits. */
+    const bool is_pixels = parsing_padding || !strcmp(cur_key, "bar_height") ||
+                           !strcmp(cur_key, "tray_padding") || !strcmp(cur_key, "workspace_min_width");
+    if (val < 0 || val > (is_pixels ? UINT16_MAX : UINT32_MAX)) {
+        ELOG("Value %lld of \"%s\" is out of range\n", val, cur_key);
+        return 0;
+    }
+
     if (parsing_bindings) {
         if (strcmp(cur_key, "input_code") == 0) {
             binding_t *binding = scalloc(1, sizeof(binding_t));
@@ -402,12 +410,100 @@ static yajl_callbacks outputs_callbacks = {
     .yajl_map_key = config_map_key_cb,
 };
 
+/* i3’s replies nest a handful of levels. */
+#define JSON_MAX_DEPTH 32
+
+/*
+ * Rejects deep nesting, which yajl_tree_free() would recurse into, and
+ * comments, which yajl_tree_parse() accepts but yajl_parse() does not.
+ *
+ */
+static bool plain_and_shallow(const unsigned char *json, size_t size) {
+    int depth = 0;
+    bool in_string = false;
+    for (size_t i = 0; i < size; i++) {
+        const unsigned char c = json[i];
+        if (in_string) {
+            if (c == '\\') {
+                i++;
+            } else if (c == '"') {
+                in_string = false;
+            }
+        } else if (c == '"') {
+            in_string = true;
+        } else if (c == '/' || c == '\0') {
+            return false;
+        } else if (c == '[' || c == '{') {
+            if (++depth > JSON_MAX_DEPTH) {
+                return false;
+            }
+        } else if (c == ']' || c == '}') {
+            depth--;
+        }
+    }
+    return true;
+}
+
+static int compare_keys(const void *a, const void *b) {
+    return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+/* The callbacks are not prepared for a key which appears twice. */
+static bool unique_keys(yajl_val value) {
+    if (YAJL_IS_ARRAY(value)) {
+        for (size_t i = 0; i < value->u.array.len; i++) {
+            if (!unique_keys(value->u.array.values[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (!YAJL_IS_OBJECT(value)) {
+        return true;
+    }
+
+    const size_t len = value->u.object.len;
+    for (size_t i = 0; i < len; i++) {
+        if (!unique_keys(value->u.object.values[i])) {
+            return false;
+        }
+    }
+    const char **keys = smalloc((len + 1) * sizeof(char *));
+    for (size_t i = 0; i < len; i++) {
+        keys[i] = value->u.object.keys[i];
+    }
+    qsort(keys, len, sizeof(char *), compare_keys);
+    bool unique = true;
+    for (size_t i = 1; unique && i < len; i++) {
+        unique = (strcmp(keys[i - 1], keys[i]) != 0);
+    }
+    free(keys);
+    return unique;
+}
+
 yajl_val parse_json_document(const unsigned char *json, size_t size) {
-    /* yajl_tree_parse() stops at the first NUL byte. */
-    if (strnlen((const char *)json, size) != size) {
+    if (!plain_and_shallow(json, size)) {
         return NULL;
     }
-    return yajl_tree_parse((const char *)json, NULL, 0);
+    yajl_val root = yajl_tree_parse((const char *)json, NULL, 0);
+    if (root != NULL && !unique_keys(root)) {
+        yajl_tree_free(root);
+        return NULL;
+    }
+    return root;
+}
+
+bool run_json_callbacks(const yajl_callbacks *callbacks, void *ctx,
+                        const unsigned char *json, size_t size) {
+    yajl_handle handle = yajl_alloc(callbacks, NULL, ctx);
+    if (handle == NULL) {
+        ELOG("Could not allocate a JSON parser\n");
+        return false;
+    }
+    const bool ok = (yajl_parse(handle, json, size) == yajl_status_ok &&
+                     yajl_complete_parse(handle) == yajl_status_ok);
+    yajl_free(handle);
+    return ok;
 }
 
 static void free_config_lists(config_t *c) {
@@ -471,11 +567,7 @@ bool parse_config_json(const unsigned char *json, size_t size) {
     config.separator_symbol = (previous.separator_symbol != NULL ? i3string_copy(previous.separator_symbol) : NULL);
     parsing_bindings = parsing_tray_outputs = parsing_padding = false;
 
-    yajl_handle handle = yajl_alloc(&outputs_callbacks, NULL, NULL);
-    const yajl_status state = yajl_parse(handle, json, size);
-    yajl_free(handle);
-
-    if (state != yajl_status_ok) {
+    if (!run_json_callbacks(&outputs_callbacks, NULL, json, size)) {
         ELOG("Could not parse bar configuration\n");
         free_config_values(&config);
         config = previous;
@@ -508,6 +600,9 @@ void parse_get_first_i3bar_config(const unsigned char *json, size_t size) {
         .yajl_string = i3bar_config_string_cb,
     };
     yajl_handle handle = yajl_alloc(&configs_callbacks, NULL, NULL);
+    if (handle == NULL) {
+        return;
+    }
     yajl_parse(handle, json, size);
     yajl_free(handle);
 }

@@ -108,6 +108,24 @@ static yajl_callbacks mode_callbacks = {
     .yajl_end_map = mode_end_map_cb,
 };
 
+static bool valid_mode_event(const unsigned char *json, size_t size) {
+    yajl_val root = parse_json_document(json, size);
+    bool valid = YAJL_IS_OBJECT(root);
+    for (size_t i = 0; valid && i < root->u.object.len; i++) {
+        const char *key = root->u.object.keys[i];
+        yajl_val value = root->u.object.values[i];
+        if (!strcmp(key, "change")) {
+            valid = YAJL_IS_STRING(value);
+        } else if (!strcmp(key, "pango_markup")) {
+            valid = YAJL_IS_TRUE(value) || YAJL_IS_FALSE(value);
+        } else {
+            valid = YAJL_IS_NULL(value) || YAJL_IS_INTEGER(value);
+        }
+    }
+    yajl_tree_free(root);
+    return valid;
+}
+
 /*
  * Parse the received JSON string
  *
@@ -119,22 +137,13 @@ void parse_mode_json(const unsigned char *json, size_t size) {
     memset(&binding, '\0', sizeof(binding));
     params.mode = &binding;
 
-    yajl_handle handle = yajl_alloc(&mode_callbacks, NULL, (void *)&params);
-    yajl_status state = yajl_parse(handle, json, size);
-
-    switch (state) {
-        case yajl_status_ok:
-            break;
-        case yajl_status_client_canceled:
-        case yajl_status_error:
-            /* Rather than exiting on a malformed event, keep the current
-             * mode and carry on. */
-            ELOG("Could not parse mode event!\n");
-            yajl_free(handle);
-            I3STRING_FREE(binding.name);
-            FREE(params.cur_key);
-            FREE(params.name);
-            return;
+    if (!valid_mode_event(json, size) || !run_json_callbacks(&mode_callbacks, &params, json, size)) {
+        /* Rather than exiting on a malformed event, keep the current mode. */
+        ELOG("Could not parse mode event!\n");
+        I3STRING_FREE(binding.name);
+        FREE(params.cur_key);
+        FREE(params.name);
+        return;
     }
 
     /* We don't want to indicate default binding mode */
@@ -145,8 +154,6 @@ void parse_mode_json(const unsigned char *json, size_t size) {
 
     /* Set the new binding mode */
     set_current_mode(&binding);
-
-    yajl_free(handle);
 
     FREE(params.cur_key);
     FREE(params.name);

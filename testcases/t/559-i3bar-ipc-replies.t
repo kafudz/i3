@@ -90,4 +90,9 @@ like($log, qr/Subscribing to events failed/, 'fragmented reply is reassembled');
 ($status, $log) = run_i3bar_stalled('i3-ip');
 ok(defined $status, 'i3bar reacts to SIGTERM while a message is incomplete');
 
+($status, $log) = run_i3bar(substr(frame(2, '{"success":true}'), 0, -3));
+ok(defined $status && WIFEXITED($status) && WEXITSTATUS($status) == 1,
+   'EOF in the middle of a message is a failure');
+like($log, qr/in the middle of a message/, 'and is reported');
+
 done_testing;

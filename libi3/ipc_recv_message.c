@@ -36,6 +36,10 @@ static bool wait_readable(int sockfd) {
  */
 int ipc_recv_message(int sockfd, uint32_t *message_type,
                      uint32_t *reply_length, uint8_t **reply) {
+    /* Defined values for every failure. */
+    *reply = NULL;
+    *reply_length = 0;
+
     /* Read the message header first */
     const uint32_t to_read = strlen(I3_IPC_MAGIC) + sizeof(uint32_t) + sizeof(uint32_t);
     char msg[to_read];
@@ -70,22 +74,23 @@ int ipc_recv_message(int sockfd, uint32_t *message_type,
     }
 
     walk += strlen(I3_IPC_MAGIC);
-    memcpy(reply_length, walk, sizeof(uint32_t));
+    uint32_t length;
+    memcpy(&length, walk, sizeof(uint32_t));
     walk += sizeof(uint32_t);
     if (message_type != NULL) {
         memcpy(message_type, walk, sizeof(uint32_t));
     }
 
-    if (*reply_length > I3_IPC_MAX_REPLY_SIZE) {
-        ELOG("IPC: message of %" PRIu32 " bytes exceeds the limit\n", *reply_length);
+    if (length > I3_IPC_MAX_REPLY_SIZE) {
+        ELOG("IPC: message of %" PRIu32 " bytes exceeds the limit\n", length);
         return -3;
     }
 
-    *reply = smalloc(*reply_length);
+    *reply = smalloc(length);
 
     read_bytes = 0;
-    while (read_bytes < *reply_length) {
-        const int n = read(sockfd, *reply + read_bytes, *reply_length - read_bytes);
+    while (read_bytes < length) {
+        const int n = read(sockfd, *reply + read_bytes, length - read_bytes);
         if (n == -1) {
             if (errno == EINTR || ((errno == EAGAIN || errno == EWOULDBLOCK) && wait_readable(sockfd))) {
                 continue;
@@ -96,7 +101,7 @@ int ipc_recv_message(int sockfd, uint32_t *message_type,
         }
         if (n == 0) {
             ELOG("IPC: unexpected EOF while reading payload, got %" PRIu32 " bytes, want %" PRIu32 " bytes\n",
-                 read_bytes, *reply_length);
+                 read_bytes, length);
             free(*reply);
             *reply = NULL;
             return -3;
@@ -105,5 +110,6 @@ int ipc_recv_message(int sockfd, uint32_t *message_type,
         read_bytes += n;
     }
 
+    *reply_length = length;
     return 0;
 }

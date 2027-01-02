@@ -336,9 +336,8 @@ int ipc_send_message(int sockfd, const uint32_t message_size,
  *
  * Messages larger than I3_IPC_MAX_REPLY_SIZE are a protocol violation.
  *
- * Callers should initialize *reply to NULL and free() it regardless of the
- * return value: after a failure in the middle of the payload, it may already
- * have been allocated.
+ * On failure, *reply is NULL and *reply_length is 0. On success the caller has
+ * to free() *reply. A previous buffer in *reply is not freed.
  *
  */
 int ipc_recv_message(int sockfd, uint32_t *message_type,

@@ -29,6 +29,11 @@ void errorlog(char *fmt, ...) {
     va_end(args);
 }
 
+bool get_debug_logging(void) __attribute__((const));
+bool get_debug_logging(void) {
+    return false;
+}
+
 void debuglog(char *fmt, ...) {
 }
 
@@ -55,7 +60,7 @@ static int receive(const uint8_t *data, size_t size, size_t piece, uint8_t **rep
         for (size_t sent = 0; sent < size; sent += piece) {
             usleep(3000);
             const size_t n = (size - sent < piece ? size - sent : piece);
-            if (writeall(fds[1], data + sent, n) != (ssize_t)n) {
+            if (send(fds[1], data + sent, n, 0) != (ssize_t)n) {
                 _exit(1);
             }
         }
@@ -97,6 +102,27 @@ int main(void) {
     check(receive(msg, 0, 1, &reply, &length) == -2, "EOF before a message");
     check(receive(msg, 9, 3, &reply, &length) == -3, "EOF inside the header");
     check(receive(msg, 16, 3, &reply, &length) == -3 && reply == NULL, "EOF inside the payload frees the buffer");
+
+    uint8_t two[2 * 14] = "i3-ipc";
+    memcpy(two + 14, "i3-ipc\0\0\0\0\7", 11);
+    int fds[2];
+    uint32_t type = 99;
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0 || send(fds[1], two, sizeof(two), 0) != sizeof(two)) {
+        return EXIT_FAILURE;
+    }
+    reply = NULL;
+    check(ipc_recv_message(fds[0], &type, &length, &reply) == 0 && type == 0 && length == 0, "zero-length payload");
+    free(reply);
+    reply = NULL;
+    check(ipc_recv_message(fds[0], &type, &length, &reply) == 0 && type == 7, "consecutive messages stay separate");
+    free(reply);
+    close(fds[0]);
+    close(fds[1]);
+
+    check(receive((const uint8_t *)"x3-ipc\0\0\0\0\0\0\0\0", 14, 14, &reply, &length) == -3, "invalid magic");
+
+    length = 99;
+    check(receive(msg, 16, 16, &reply, &length) == -3 && reply == NULL && length == 0, "outputs are cleared on failure");
 
     const uint32_t huge = UINT32_MAX;
     memcpy(msg + 6, &huge, sizeof(huge));

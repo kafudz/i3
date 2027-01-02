@@ -266,8 +266,12 @@ static bool valid_rect(yajl_val rect) {
     }
     for (size_t i = 0; i < rect->u.object.len; i++) {
         const char *key = rect->u.object.keys[i];
-        if ((strcmp(key, "x") && strcmp(key, "y") && strcmp(key, "width") && strcmp(key, "height")) ||
-            !YAJL_IS_INTEGER(rect->u.object.values[i])) {
+        const bool is_position = !strcmp(key, "x") || !strcmp(key, "y");
+        const bool is_size = !strcmp(key, "width") || !strcmp(key, "height");
+        yajl_val value = rect->u.object.values[i];
+        if ((!is_position && !is_size) || !YAJL_IS_INTEGER(value) ||
+            YAJL_GET_INTEGER(value) < (is_size ? 0 : INT16_MIN) ||
+            YAJL_GET_INTEGER(value) > (is_size ? UINT16_MAX : INT16_MAX)) {
             return false;
         }
     }
@@ -323,18 +327,15 @@ bool parse_outputs_json(const unsigned char *json, size_t size) {
     init_outputs();
 
     struct outputs_json_params params = {0};
-    yajl_handle handle = yajl_alloc(&outputs_callbacks, NULL, (void *)&params);
-    const yajl_status state = yajl_parse(handle, json, size);
-    yajl_free(handle);
+    const bool parsed_ok = run_json_callbacks(&outputs_callbacks, &params, json, size);
     free(params.cur_key);
-    if (state != yajl_status_ok) {
-        /* Not reachable for a document which passed validation. */
-        ELOG("Could not parse outputs reply!\n");
-        exit(EXIT_FAILURE);
-    }
-
     struct outputs_head *parsed = outputs;
     outputs = previous;
+    if (!parsed_ok) {
+        /* Only possible if the parser runs out of memory. */
+        ELOG("Could not parse outputs reply, keeping the previous outputs\n");
+        return false;
+    }
     free_outputs();
     free(outputs);
     outputs = parsed;

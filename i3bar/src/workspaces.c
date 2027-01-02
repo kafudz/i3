@@ -140,7 +140,7 @@ static int workspaces_string_cb(void *params_, const unsigned char *val, const s
              i3string_as_utf8(params->workspaces_walk->name),
              params->workspaces_walk->name_width,
              i3string_get_num_glyphs(params->workspaces_walk->name));
-
+             
         FREE(params->cur_key);
         return 1;
     }
@@ -152,7 +152,7 @@ static int workspaces_string_cb(void *params_, const unsigned char *val, const s
 
         i3_output *target = get_output_by_name(output_name);
         i3_ws *ws = params->workspaces_walk;
-
+        
         if (target != NULL) {
             ws->output = target;
             TAILQ_INSERT_TAIL(ws->output->workspaces, ws, tailq);
@@ -221,7 +221,7 @@ static int workspaces_end_map_cb(void *params_) {
     if (ws->output == NULL) {
         ws->output = SLIST_FIRST(outputs);
     }
-
+    
     /* IMPROVEMENT: Defensive NULL check before TAILQ insertion */
     if (ws->output != NULL) {
         TAILQ_INSERT_TAIL(ws->output->workspaces, ws, tailq);
@@ -258,36 +258,83 @@ static yajl_callbacks workspaces_callbacks = {
     .yajl_map_key = workspaces_map_key_cb,
 };
 
+/* Names are drawn into a bar, nobody needs more than this. */
+#define WS_NAME_MAX 4096
+
+/* Accepts the workspace_command protocol, a superset of i3’s reply. */
+static bool valid_workspace(yajl_val ws) {
+    if (!YAJL_IS_OBJECT(ws)) {
+        return false;
+    }
+    bool has_name = false;
+    for (size_t i = 0; i < ws->u.object.len; i++) {
+        const char *key = ws->u.object.keys[i];
+        yajl_val value = ws->u.object.values[i];
+        bool valid;
+        if (!strcmp(key, "name")) {
+            const char *name = YAJL_GET_STRING(value);
+            valid = has_name = (name != NULL && strlen(name) <= WS_NAME_MAX);
+        } else if (YAJL_IS_NULL(value)) {
+            valid = true;
+        } else if (!strcmp(key, "id")) {
+            valid = YAJL_IS_INTEGER(value);
+        } else if (!strcmp(key, "num")) {
+            valid = YAJL_IS_INTEGER(value) && YAJL_GET_INTEGER(value) >= INT32_MIN &&
+                    YAJL_GET_INTEGER(value) <= INT32_MAX;
+        } else if (!strcmp(key, "visible") || !strcmp(key, "focused") || !strcmp(key, "urgent")) {
+            valid = YAJL_IS_TRUE(value) || YAJL_IS_FALSE(value);
+        } else if (!strcmp(key, "output")) {
+            valid = YAJL_IS_STRING(value);
+        } else if (!strcmp(key, "rect")) {
+            /* Unused, but the callbacks only know these keys. */
+            valid = YAJL_IS_OBJECT(value);
+            for (size_t j = 0; valid && j < value->u.object.len; j++) {
+                const char *member = value->u.object.keys[j];
+                valid = (!strcmp(member, "x") || !strcmp(member, "y") ||
+                         !strcmp(member, "width") || !strcmp(member, "height")) &&
+                        YAJL_IS_INTEGER(value->u.object.values[j]);
+            }
+        } else {
+            valid = false;
+        }
+        if (!valid) {
+            return false;
+        }
+    }
+    return has_name;
+}
+
+static void workspaces_failed(const unsigned char *json) {
+    ELOG("Invalid workspaces JSON: %.200s\n", (const char *)json);
+    if (config.workspace_command) {
+        /* Show the script’s author that something is wrong. */
+        kill_ws_child();
+        set_workspace_button_error("Could not parse workspace_command's JSON");
+    }
+}
+
 /*
- * Parse the received JSON string
+ * Parse the received JSON string. An invalid reply from i3 leaves the previous
+ * workspaces in place.
  */
 void parse_workspaces_json(const unsigned char *json, const size_t size) {
+    yajl_val root = parse_json_document(json, size);
+    bool valid = YAJL_IS_ARRAY(root);
+    for (size_t i = 0; valid && i < root->u.array.len; i++) {
+        valid = valid_workspace(root->u.array.values[i]);
+    }
+    yajl_tree_free(root);
+    if (!valid) {
+        workspaces_failed(json);
+        return;
+    }
+
     free_workspaces();
 
     struct workspaces_json_params params = {0};
-    const yajl_handle handle = yajl_alloc(&workspaces_callbacks, NULL, &params);
-    const yajl_status state = yajl_parse(handle, json, size);
-
-    switch (state) {
-        case yajl_status_ok:
-            break;
-        case yajl_status_client_canceled:
-        case yajl_status_error: {
-            unsigned char *err = yajl_get_error(handle, 1, json, size);
-            ELOG("Could not parse workspaces reply, error:\n%s\njson:---%s---\n", (char *)err, (char *)json);
-            yajl_free_error(handle, err);
-
-            if (config.workspace_command) {
-                kill_ws_child();
-                set_workspace_button_error("Could not parse workspace_command's JSON");
-            } else {
-                exit(EXIT_FAILURE);
-            }
-            break;
-        }
+    if (!run_json_callbacks(&workspaces_callbacks, &params, json, size)) {
+        workspaces_failed(json);
     }
-
-    yajl_free(handle);
     FREE(params.cur_key);
 }
 
