@@ -2,10 +2,11 @@
 # vim:ts=4:sw=4:expandtab
 # A malformed bar configuration or outputs reply must leave i3bar’s previous
 # state untouched, and later valid ones must still apply.
-use i3test;
+use i3test i3_autostart => 0;
 use IO::Socket::UNIX;
 use Socket qw(SOCK_STREAM);
 use File::Temp qw(tempdir);
+use X11::XCB qw(:all);
 
 local $SIG{PIPE} = 'IGNORE';
 my $dir = tempdir(CLEANUP => 1);
@@ -34,9 +35,28 @@ sub config {
     return qq({"id":"bar-0","mode":"dock","hidden_state":"hide","position":"top",$extra});
 }
 
+sub window_name {
+    my ($id) = @_;
+    my $cookie = $x->get_property(
+        0,
+        $id,
+        $x->atom(name => 'WM_NAME')->id,
+        GET_PROPERTY_TYPE_ANY,
+        0,
+        256
+    );
+    my $reply = $x->get_property_reply($cookie->{sequence});
+    return $reply->{value_len} ? $reply->{value} : '';
+}
+
 sub bar_height {
-    my $tree = qx(xwininfo -root -tree);
-    return $tree =~ /"i3bar for output fake-0".*?\d+x(\d+)\+/ ? $1 : 0;
+    for my $id (@{$x->get_query_tree_children($x->get_root_window()) // []}) {
+        next unless window_name($id) eq 'i3bar for output fake-0';
+        my $cookie = $x->get_geometry($id);
+        my $geometry = $x->get_geometry_reply($cookie->{sequence});
+        return $geometry->{height};
+    }
+    return 0;
 }
 
 my $outputs = '[{"name":"fake-0","active":true,"primary":false,'

@@ -29,10 +29,6 @@ void errorlog(char *fmt, ...) {
     va_end(args);
 }
 
-bool get_debug_logging(void) {
-    return false;
-}
-
 void debuglog(char *fmt, ...) {
 }
 
@@ -59,7 +55,7 @@ static int receive(const uint8_t *data, size_t size, size_t piece, uint8_t **rep
         for (size_t sent = 0; sent < size; sent += piece) {
             usleep(3000);
             const size_t n = (size - sent < piece ? size - sent : piece);
-            if (write(fds[1], data + sent, n) != (ssize_t)n) {
+            if (writeall(fds[1], data + sent, n) != (ssize_t)n) {
                 _exit(1);
             }
         }
