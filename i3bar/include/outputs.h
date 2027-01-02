@@ -22,10 +22,11 @@ SLIST_HEAD(outputs_head, i3_output);
 extern struct outputs_head* outputs;
 
 /*
- * Parse the received JSON string
+ * Replaces the outputs with those in the received JSON string. Returns false
+ * and leaves the previous outputs untouched if it is invalid.
  *
  */
-void parse_outputs_json(const unsigned char* json, size_t size);
+bool parse_outputs_json(const unsigned char* json, size_t size);
 
 /*
  * Initiate the outputs list

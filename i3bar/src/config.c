@@ -402,58 +402,95 @@ static yajl_callbacks outputs_callbacks = {
     .yajl_map_key = config_map_key_cb,
 };
 
+yajl_val parse_json_document(const unsigned char *json, size_t size) {
+    /* yajl_tree_parse() stops at the first NUL byte. */
+    if (strnlen((const char *)json, size) != size) {
+        return NULL;
+    }
+    return yajl_tree_parse((const char *)json, NULL, 0);
+}
+
+static void free_config_lists(config_t *c) {
+    for (int i = 0; i < c->num_outputs; i++) {
+        free(c->outputs[i]);
+    }
+    free(c->outputs);
+
+    binding_t *binding = TAILQ_FIRST(&(c->bindings));
+    while (binding != NULL) {
+        binding_t *next = TAILQ_NEXT(binding, bindings);
+        free(binding->command);
+        free(binding);
+        binding = next;
+    }
+
+    tray_output_t *tray_output = TAILQ_FIRST(&(c->tray_outputs));
+    while (tray_output != NULL) {
+        tray_output_t *next = TAILQ_NEXT(tray_output, tray_outputs);
+        free(tray_output->output);
+        free(tray_output);
+        tray_output = next;
+    }
+}
+
+/* Frees everything a configuration owns, except bar_id which never changes. */
+static void free_config_values(config_t *c) {
+    free_config_lists(c);
+    free_colors(&(c->colors));
+    free(c->command);
+    free(c->workspace_command);
+    free(c->fontname);
+    I3STRING_FREE(c->separator_symbol);
+}
+
 /*
  * Parse the received bar configuration JSON string
  *
  */
-void parse_config_json(const unsigned char *json, size_t size) {
-    /* This function is called again on barconfig_update events, so free
-     * the values of the previous configuration first. */
-    for (int c = 0; c < config.num_outputs; c++) {
-        FREE(config.outputs[c]);
+bool parse_config_json(const unsigned char *json, size_t size) {
+    yajl_val root = parse_json_document(json, size);
+    const char *id_path[] = {"id", NULL};
+    const bool usable = YAJL_IS_OBJECT(root) && yajl_tree_get(root, id_path, yajl_t_any) != NULL;
+    yajl_tree_free(root);
+    if (!usable) {
+        ELOG("Invalid bar configuration\n");
+        return false;
     }
-    FREE(config.outputs);
+
+    /* Parse into config, keeping the previous one until parsing succeeded.
+     * Absent keys keep their values, except for lists, commands and colors. */
+    const config_t previous = config;
+    config.outputs = NULL;
     config.num_outputs = 0;
-
-    binding_t *binding;
-    while (!TAILQ_EMPTY(&(config.bindings))) {
-        binding = TAILQ_FIRST(&(config.bindings));
-        FREE(binding->command);
-        TAILQ_REMOVE(&(config.bindings), binding, bindings);
-        free(binding);
-    }
-
-    tray_output_t *tray_output;
-    while (!TAILQ_EMPTY(&(config.tray_outputs))) {
-        tray_output = TAILQ_FIRST(&(config.tray_outputs));
-        FREE(tray_output->output);
-        TAILQ_REMOVE(&(config.tray_outputs), tray_output, tray_outputs);
-        free(tray_output);
-    }
-
     TAILQ_INIT(&(config.bindings));
     TAILQ_INIT(&(config.tray_outputs));
+    memset(&(config.colors), 0, sizeof(config.colors));
+    config.command = NULL;
+    config.workspace_command = NULL;
+    config.fontname = (previous.fontname != NULL ? sstrdup(previous.fontname) : NULL);
+    config.separator_symbol = (previous.separator_symbol != NULL ? i3string_copy(previous.separator_symbol) : NULL);
+    parsing_bindings = parsing_tray_outputs = parsing_padding = false;
 
     yajl_handle handle = yajl_alloc(&outputs_callbacks, NULL, NULL);
-    yajl_status state = yajl_parse(handle, json, size);
+    const yajl_status state = yajl_parse(handle, json, size);
+    yajl_free(handle);
 
-    /* FIXME: Proper error handling for JSON parsing */
-    switch (state) {
-        case yajl_status_ok:
-            break;
-        case yajl_status_client_canceled:
-        case yajl_status_error:
-            ELOG("Could not parse config reply!\n");
-            exit(EXIT_FAILURE);
-            break;
+    if (state != yajl_status_ok) {
+        ELOG("Could not parse bar configuration\n");
+        free_config_values(&config);
+        config = previous;
+        return false;
     }
+
+    config_t old = previous;
+    /* The list heads point into config, so only follow the forward pointers. */
+    free_config_values(&old);
 
     if (config.disable_ws && config.workspace_command) {
         ELOG("You have specified 'workspace_buttons no'. Your 'workspace_command %s' will be ignored.\n", config.workspace_command);
         FREE(config.workspace_command);
     }
-
-    yajl_free(handle);
+    return true;
 }
 
 static int i3bar_config_string_cb(void *params_, const unsigned char *val, size_t _len) {

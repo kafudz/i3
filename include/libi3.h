@@ -313,6 +313,10 @@ int ipc_connect_impl(const char *socket_path);
 int ipc_send_message(int sockfd, const uint32_t message_size,
                      const uint32_t message_type, const uint8_t *payload);
 
+/** Far more than any reply of i3 needs, and small enough that size + 1 cannot
+ * overflow. */
+#define I3_IPC_MAX_REPLY_SIZE (64 * 1024 * 1024)
+
 /**
  * Reads a message from the given socket file descriptor and stores its length
  * (reply_length) as well as a pointer to its contents (reply).
@@ -325,6 +329,12 @@ int ipc_send_message(int sockfd, const uint32_t message_size,
  * Returns -3 when the IPC protocol is violated (invalid magic, EOF in the
  * middle of a message). Additionally, the error will be logged with ELOG().
  * Returns 0 on success.
+ *
+ * This call blocks until a whole message has arrived. Non-blocking sockets are
+ * supported, in which case it sleeps in poll(2). It must not be used from an
+ * event loop which has to stay responsive.
+ *
+ * Messages larger than I3_IPC_MAX_REPLY_SIZE are a protocol violation.
  *
  * Callers should initialize *reply to NULL and free() it regardless of the
  * return value: after a failure in the middle of the payload, it may already

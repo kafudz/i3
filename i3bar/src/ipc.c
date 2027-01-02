@@ -23,10 +23,6 @@
 #include <sanitizer/lsan_interface.h>
 #endif
 
-/* Far more than any reply of i3 needs, and small enough that size + 1 cannot
- * overflow. */
-#define IPC_MAX_REPLY_SIZE (64 * 1024 * 1024)
-
 ev_io *i3_connection;
 
 const char *sock_path;
@@ -107,11 +103,10 @@ static void got_subscribe_reply(const unsigned char *reply, size_t size) {
  *
  */
 static void got_output_reply(const unsigned char *reply, size_t size) {
-    DLOG("Clearing old output configuration...\n");
-    free_outputs();
-
     DLOG("Parsing outputs JSON...\n");
-    parse_outputs_json(reply, size);
+    if (!parse_outputs_json(reply, size)) {
+        return;
+    }
     DLOG("Reconfiguring windows...\n");
     reconfig_windows(false);
 
@@ -163,8 +158,10 @@ static void got_bar_config(const unsigned char *reply, size_t size) {
      * buttons and more) is taken care of by the event-drivenness of the code */
     i3_send_msg(I3_IPC_MESSAGE_TYPE_GET_OUTPUTS, NULL);
 
-    free_colors(&(config.colors));
-    parse_config_json(reply, size);
+    if (!parse_config_json(reply, size)) {
+        /* There is no previous configuration to fall back to. */
+        exit(EXIT_FAILURE);
+    }
 
     /* Now we can actually use 'config', so let's subscribe to the appropriate
      * events and request the workspaces if necessary. */
@@ -253,21 +250,23 @@ static void got_bar_config_update(const unsigned char *event, size_t size) {
         return;
     }
 
-    /* reconfigure the bar based on the current outputs */
-    i3_send_msg(I3_IPC_MESSAGE_TYPE_GET_OUTPUTS, NULL);
-
-    free_colors(&(config.colors));
-
     /* update the configuration with the received settings */
     DLOG("Received bar config update \"%s\"\n", event);
 
-    char *old_command = config.command;
-    char *old_workspace_command = config.workspace_command;
-    config.command = NULL;
-    config.workspace_command = NULL;
+    char *old_command = (config.command != NULL ? sstrdup(config.command) : NULL);
+    char *old_workspace_command = (config.workspace_command != NULL ? sstrdup(config.workspace_command) : NULL);
     bar_display_mode_t old_mode = config.hide_on_modifier;
 
-    parse_config_json(event, size);
+    if (!parse_config_json(event, size)) {
+        ELOG("Keeping the previous bar configuration\n");
+        free(old_command);
+        free(old_workspace_command);
+        return;
+    }
+
+    /* reconfigure the bar based on the current outputs */
+    i3_send_msg(I3_IPC_MESSAGE_TYPE_GET_OUTPUTS, NULL);
+
     if (old_mode != config.hide_on_modifier) {
         reconfig_windows(true);
     }
@@ -380,7 +379,7 @@ static bool read_frame(int fd) {
         }
         memcpy(&(frame.size), frame.header + magic_size, sizeof(uint32_t));
         memcpy(&(frame.type), frame.header + magic_size + sizeof(uint32_t), sizeof(uint32_t));
-        if (frame.size > IPC_MAX_REPLY_SIZE) {
+        if (frame.size > I3_IPC_MAX_REPLY_SIZE) {
             ELOG("IPC message of %" PRIu32 " bytes exceeds the limit\n", frame.size);
             exit(EXIT_FAILURE);
         }

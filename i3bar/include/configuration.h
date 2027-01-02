@@ -13,6 +13,8 @@
 
 #include "common.h"
 
+#include <yajl/yajl_tree.h>
+
 typedef enum {
     POS_NONE = 0,
     POS_TOP,
@@ -80,10 +82,18 @@ typedef struct config_t {
 extern config_t config;
 
 /**
- * Parse the received bar configuration JSON string
+ * Parses json only if it is one complete document, with nothing following it.
+ * Returns NULL otherwise. The result has to be freed with yajl_tree_free().
  *
  */
-void parse_config_json(const unsigned char *json, size_t size);
+yajl_val parse_json_document(const unsigned char *json, size_t size);
+
+/**
+ * Parse the received bar configuration JSON string. Returns false and leaves the
+ * previous configuration untouched if it is invalid.
+ *
+ */
+bool parse_config_json(const unsigned char *json, size_t size);
 
 /**
  * Parse the received bar configuration list. The only usecase right now is to

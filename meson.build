@@ -741,3 +741,15 @@ else
   )
   message('meson < 0.46 detected, you might need to run ninja test twice')
 endif
+
+test(
+  'ipc_recv_message',
+  executable(
+    'test.ipc_recv_message',
+    'testcases/unit/ipc_recv_message.c',
+    include_directories: inc,
+    dependencies: common_deps,
+    link_with: libi3,
+    build_by_default: false,
+  ),
+)

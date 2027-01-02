@@ -260,32 +260,85 @@ void init_outputs(void) {
     SLIST_INIT(outputs);
 }
 
+static bool valid_rect(yajl_val rect) {
+    if (!YAJL_IS_OBJECT(rect)) {
+        return false;
+    }
+    for (size_t i = 0; i < rect->u.object.len; i++) {
+        const char *key = rect->u.object.keys[i];
+        if ((strcmp(key, "x") && strcmp(key, "y") && strcmp(key, "width") && strcmp(key, "height")) ||
+            !YAJL_IS_INTEGER(rect->u.object.values[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Accepts exactly what the callbacks above can handle. */
+static bool valid_output(yajl_val output) {
+    if (!YAJL_IS_OBJECT(output)) {
+        return false;
+    }
+    bool has_name = false;
+    for (size_t i = 0; i < output->u.object.len; i++) {
+        const char *key = output->u.object.keys[i];
+        yajl_val value = output->u.object.values[i];
+        bool valid;
+        if (!strcmp(key, "name")) {
+            valid = has_name = YAJL_IS_STRING(value);
+        } else if (!strcmp(key, "active") || !strcmp(key, "primary")) {
+            valid = YAJL_IS_TRUE(value) || YAJL_IS_FALSE(value);
+        } else if (!strcmp(key, "current_workspace")) {
+            valid = YAJL_IS_STRING(value) || YAJL_IS_INTEGER(value) || YAJL_IS_NULL(value);
+        } else if (!strcmp(key, "rect")) {
+            valid = valid_rect(value);
+        } else {
+            valid = YAJL_IS_NULL(value);
+        }
+        if (!valid) {
+            return false;
+        }
+    }
+    return has_name;
+}
+
 /*
  * Parse the received JSON string
  *
  */
-void parse_outputs_json(const unsigned char *json, size_t size) {
-    struct outputs_json_params params;
-    params.outputs_walk = NULL;
-    params.cur_key = NULL;
-    params.in_rect = false;
-
-    yajl_handle handle = yajl_alloc(&outputs_callbacks, NULL, (void *)&params);
-    yajl_status state = yajl_parse(handle, json, size);
-
-    /* FIXME: Proper errorhandling for JSON-parsing */
-    switch (state) {
-        case yajl_status_ok:
-            break;
-        case yajl_status_client_canceled:
-        case yajl_status_error:
-            ELOG("Could not parse outputs reply!\n");
-            exit(EXIT_FAILURE);
-            break;
+bool parse_outputs_json(const unsigned char *json, size_t size) {
+    yajl_val root = parse_json_document(json, size);
+    bool valid = YAJL_IS_ARRAY(root);
+    for (size_t i = 0; valid && i < root->u.array.len; i++) {
+        valid = valid_output(root->u.array.values[i]);
+    }
+    yajl_tree_free(root);
+    if (!valid) {
+        ELOG("Invalid outputs reply, keeping the previous outputs\n");
+        return false;
     }
 
+    /* The callbacks fill the global list, so give them an empty one. */
+    struct outputs_head *previous = outputs;
+    init_outputs();
+
+    struct outputs_json_params params = {0};
+    yajl_handle handle = yajl_alloc(&outputs_callbacks, NULL, (void *)&params);
+    const yajl_status state = yajl_parse(handle, json, size);
     yajl_free(handle);
     free(params.cur_key);
+    if (state != yajl_status_ok) {
+        /* Not reachable for a document which passed validation. */
+        ELOG("Could not parse outputs reply!\n");
+        exit(EXIT_FAILURE);
+    }
+
+    struct outputs_head *parsed = outputs;
+    outputs = previous;
+    free_outputs();
+    free(outputs);
+    outputs = parsed;
+    return true;
 }
 
 /*

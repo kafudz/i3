@@ -10,10 +10,17 @@
 #include <errno.h>
 #include <i3/ipc.h>
 #include <inttypes.h>
+#include <poll.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+/* Sleeps until a non-blocking socket has data again. */
+static bool wait_readable(int sockfd) {
+    struct pollfd pfd = {.fd = sockfd, .events = POLLIN};
+    return poll(&pfd, 1, -1) != -1 || errno == EINTR;
+}
 
 /*
  * Reads a message from the given socket file descriptor and stores its length
@@ -38,7 +45,7 @@ int ipc_recv_message(int sockfd, uint32_t *message_type,
     while (read_bytes < to_read) {
         int n = read(sockfd, msg + read_bytes, to_read - read_bytes);
         if (n == -1) {
-            if (errno == EINTR) {
+            if (errno == EINTR || ((errno == EAGAIN || errno == EWOULDBLOCK) && wait_readable(sockfd))) {
                 continue;
             }
             return -1;
@@ -69,13 +76,18 @@ int ipc_recv_message(int sockfd, uint32_t *message_type,
         memcpy(message_type, walk, sizeof(uint32_t));
     }
 
+    if (*reply_length > I3_IPC_MAX_REPLY_SIZE) {
+        ELOG("IPC: message of %" PRIu32 " bytes exceeds the limit\n", *reply_length);
+        return -3;
+    }
+
     *reply = smalloc(*reply_length);
 
     read_bytes = 0;
     while (read_bytes < *reply_length) {
         const int n = read(sockfd, *reply + read_bytes, *reply_length - read_bytes);
         if (n == -1) {
-            if (errno == EINTR || errno == EAGAIN) {
+            if (errno == EINTR || ((errno == EAGAIN || errno == EWOULDBLOCK) && wait_readable(sockfd))) {
                 continue;
             }
             free(*reply);
